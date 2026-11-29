@@ -3,7 +3,7 @@
 import pytest
 
 from qgen.output import clean_hint_html
-from qgen.output.sanitize import HINT_TAGS, has_visible_text
+from qgen.output.sanitize import HINT_TAGS, clean_strings, has_visible_text, strip_control_chars
 from tests.output.data import build, question, section
 
 
@@ -51,4 +51,29 @@ def test_hint_empty_after_cleaning_is_dropped_with_invalid_hint():
         ("invalid_hint", "Question 1: hint 1 was removed: no text after HTML cleaning."),
         ("invalid_hint", "Question 3: hint 1 was removed: no text after HTML cleaning."),
     ]
+    assert out.dropped == 0
+
+
+def test_control_chars_are_removed_from_text():
+    assert strip_control_chars("a\x00b\x07c\x1fd\ud800e") == "abcde"
+    assert strip_control_chars("riadok\n\ttab\r\n") == "riadok\n\ttab\r\n"
+    assert clean_strings({"k\x00": ["a\x00", ("b\x01",), 1, None]}) == {"k": ["a", ["b"], 1, None]}
+
+
+def test_nul_in_question_and_section_does_not_reach_units_or_report():
+    """PostgreSQL jsonb in ECEH rejects \u0000 (SQLSTATE 22P05): the result could not be saved."""
+    questions = [
+        question(1, name="Znak \x00", description="Čím končí reťazec v C? '\x00'",
+                 question_type="choice", keywords=("nul\x00",),
+                 choices=[{"text": "'\x00'", "is_correct": True}, {"text": "'\n'", "is_correct": False}]),
+    ]
+    out = build([section(1, "Reťazce\x00 v C")], questions)
+    units_json = out.result.model_dump_json()
+    report_json = out.report.model_dump_json()
+    assert "\u0000" not in units_json and "\x00" not in units_json
+    assert "\u0000" not in report_json and "\x00" not in report_json
+    [q] = out.result.units[0].questions
+    assert q.name == "Znak"
+    assert q.description == "Čím končí reťazec v C? ''"
+    assert [c.text for c in q.choices] == ["''", "'\n'"]
     assert out.dropped == 0

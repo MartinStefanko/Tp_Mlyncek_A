@@ -279,3 +279,10 @@ platí špecifikácia; ak s ňou niečo nesedí, zastav sa a spýtaj sa, nevymý
 - Referencia baseline_v6 + baseline_v6_single/_topics/_lessons3/_syllabus_text (`--base baseline_v6`,
   syllabus_text pôvodný „3 hodiny: … perpetuity vynechaj“). tools/baseline.py zapisuje
   `question_coverage_rounds` do metrics.json; `--base` nad staršou nahrávkou bez neho použije 1.
+
+## Riadiace znaky vo výstupe (po kolách pokrytia)
+- ECEH ukladá units aj report do PostgreSQL jsonb, ktorý odmietne `\u0000` (SQLSTATE 22P05,
+  v ECEH `result_collection_failed`; cbook.pdf, otázky o `'\0'`). `qgen.output.sanitize`
+  `strip_control_chars` / `clean_strings` odstráni C0 znaky okrem \t \n \r a osamotené surrogaty:
+  v otázke hneď v `question_draft` (pred limitmi), v názve a popise hodiny a v celom reporte.
+  Pipeline a nahrávky sa nemenia.

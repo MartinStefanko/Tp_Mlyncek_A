@@ -20,7 +20,7 @@ from typing import Optional
 from qgen.contract.report import ReportWarning
 from qgen.contract.units import UNIT_DESCRIPTION_MAX, UNIT_TITLE_MAX
 from qgen.output.limits import cut_at_word
-from qgen.output.sanitize import clean_hint_html, has_visible_text
+from qgen.output.sanitize import clean_hint_html, clean_strings, has_visible_text, strip_control_chars
 from qgen.questions.types import contract_part
 
 DEFAULT_UNIT_TITLE = "Lekcia"
@@ -30,9 +30,9 @@ __all__ = ["DEFAULT_UNIT_TITLE", "question_draft", "unit_description", "unit_tit
 
 def question_draft(item: dict, section: Optional[dict], position: int) -> tuple[dict, list[ReportWarning]]:
     """Contract fields of the question before the length limits, and its hint warnings."""
-    data = contract_part(item)
+    data = clean_strings(contract_part(item))
     name_source = data.get("name") or (section or {}).get("vzdelavaci_objekt") or str(data.get("description") or "")
-    data["name"] = " ".join(str(name_source).split())
+    data["name"] = " ".join(strip_control_chars(str(name_source)).split())
     data["choices"] = [dict(choice) if isinstance(choice, dict) else choice for choice in data.get("choices") or []]
     warnings: list[ReportWarning] = []
     hints = []

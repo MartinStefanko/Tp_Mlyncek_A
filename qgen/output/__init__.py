@@ -41,7 +41,7 @@ from qgen.llm.base import EmbeddingClient, LLMClient
 from qgen.output.check import OutputCheckError, check_output
 from qgen.output.limits import cut_at_word, enforce_limits, shorten_questions
 from qgen.output.report import build_report, question_meta, topics_by_section
-from qgen.output.sanitize import clean_hint_html
+from qgen.output.sanitize import clean_hint_html, clean_strings, strip_control_chars
 from qgen.output.split import run_split
 from qgen.output.units import question_draft, unit_title
 
@@ -146,7 +146,13 @@ def build_output(
                 ReportWarning(code="empty_lesson", message=f"Lesson {number} has no accepted question; it is left out.")
             )
             continue
-        units.append(Unit(title=text.title, description=text.description, questions=questions))
+        units.append(
+            Unit(
+                title=strip_control_chars(text.title) or unit_title(input_names),
+                description=strip_control_chars(text.description),
+                questions=questions,
+            )
+        )
     closing: list[ReportWarning] = []
     if not units:
         # One empty unit (the contract needs one); the empty lessons need no warning of their own.
@@ -168,6 +174,7 @@ def build_output(
         ],
         timings={**timings, "split": round(split_seconds, 4)},
     )
+    report = _without_control_chars(report)
     return OutputResult(result=UnitsResult(units=units), report=report, dropped=dropped)
 
 
@@ -185,6 +192,14 @@ def _accept(draft: dict, position: int) -> Question | ReportWarning:
         return Question.model_validate(draft)
     except ValidationError:
         return ReportWarning(code="invalid_question", message=f"Question {position} was left out: invalid_question.")
+
+
+def _without_control_chars(report: Report) -> Report:
+    """Report texts come from the PDF and the LLM (section titles, keywords, warnings); ECEH
+    stores the report in jsonb too, so no \\u0000 may stay (qgen.output.sanitize)."""
+    data = report.model_dump()
+    cleaned = clean_strings(data)
+    return report if cleaned == data else Report.model_validate(cleaned)
 
 
 def _language(pipeline_result: Any) -> str:
