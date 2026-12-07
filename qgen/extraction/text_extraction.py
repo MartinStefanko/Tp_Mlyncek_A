@@ -1,4 +1,5 @@
 import importlib.util
+import logging
 import os
 import threading
 
@@ -9,14 +10,17 @@ from pypdf import PdfReader
 from qgen.progress import STAGE_EXTRACT, report_progress
 
 ZNAKY = "ˇ´`^~˝˚’'"
-OCR_LANGUAGES = ['sk', 'en']
+OCR_LANGUAGES = ['sk', 'en']  # default; QGEN_OCR_LANGUAGES (settings.ocr_languages) overrides it
 
 
 class OcrUnavailableError(RuntimeError):
     """OCR was requested, but easyocr is not installed (image built without OCR)."""
 
 
-_ocr_reader = None
+logger = logging.getLogger(__name__)
+
+_ocr_reader = None  # reader of OCR_LANGUAGES
+_ocr_readers = {}  # other language lists: tuple(languages) -> reader
 _ocr_lock = threading.Lock()
 
 
@@ -32,38 +36,55 @@ def ensure_ocr_available() -> None:
         )
 
 
-def get_ocr_reader():
-    """easyocr.Reader, created on first use, once per process."""
+def _create_reader(languages):
+    try:
+        import easyocr
+    except ImportError as e:
+        raise OcrUnavailableError(
+            "OCR was requested (ocr=true), but easyocr is not installed. "
+            "Install easyocr or run without OCR."
+        ) from e
+    return easyocr.Reader(list(languages), gpu=False)
+
+
+def get_ocr_reader(languages=None):
+    """easyocr.Reader, created on first use, once per process and language list.
+
+    languages: e.g. ["sk", "cs", "en"]; None = OCR_LANGUAGES.
+    """
     global _ocr_reader
+    if languages is not None and list(languages) != OCR_LANGUAGES:
+        key = tuple(languages)
+        if key not in _ocr_readers:
+            with _ocr_lock:
+                if key not in _ocr_readers:
+                    _ocr_readers[key] = _create_reader(key)
+        return _ocr_readers[key]
     if _ocr_reader is None:
         with _ocr_lock:
             if _ocr_reader is None:
-                try:
-                    import easyocr
-                except ImportError as e:
-                    raise OcrUnavailableError(
-                        "OCR was requested (ocr=true), but easyocr is not installed. "
-                        "Install easyocr or run without OCR."
-                    ) from e
-                _ocr_reader = easyocr.Reader(OCR_LANGUAGES, gpu=False)
+                _ocr_reader = _create_reader(OCR_LANGUAGES)
     return _ocr_reader
 
 
-def ocr_image(img_bytes):
+def ocr_image(img_bytes, languages=None):
     import cv2
 
     img_array = np.frombuffer(img_bytes, dtype=np.uint8)
     img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-    result = get_ocr_reader().readtext(img, detail=0, paragraph=True)
+    if img is None:  # format OpenCV cannot decode (e.g. JBIG2, JPX): no text instead of a failed job
+        return ""
+    result = get_ocr_reader(languages).readtext(img, detail=0, paragraph=True)
     return "\n".join(result).strip()
 
 
-def pdf_to_text(pdf_cesta: str, source_id=None, source_name=None, ocr=False, on_page=None):
+def pdf_to_text(pdf_cesta: str, source_id=None, source_name=None, ocr=False, on_page=None, ocr_languages=None):
     reader_pdf = PdfReader(pdf_cesta)
     doc_fitz = pymupdf.open(pdf_cesta) if ocr else None
     source_name = source_name or os.path.basename(pdf_cesta)
 
     segmenty = []
+    ocr_cache = {}  # xref -> text; the same image (logo, header) is read once per document
 
     for i, page in enumerate(reader_pdf.pages, start=1):
         text = page.extract_text() or ""
@@ -80,8 +101,16 @@ def pdf_to_text(pdf_cesta: str, source_id=None, source_name=None, ocr=False, on_
 
             for idx, img_info in enumerate(images, start=1):
                 xref = img_info[0]
-                base_image = doc_fitz.extract_image(xref)
-                ocr_text = ocr_image(base_image["image"])
+                if xref not in ocr_cache:
+                    try:
+                        base_image = doc_fitz.extract_image(xref)
+                        ocr_cache[xref] = ocr_image(base_image["image"], ocr_languages) if base_image else ""
+                    except OcrUnavailableError:
+                        raise
+                    except Exception as error:  # one broken image must not fail the whole document
+                        logger.warning("OCR skipped an image on page %d (%s)", i, type(error).__name__)
+                        ocr_cache[xref] = ""
+                ocr_text = ocr_cache[xref]
 
                 if ocr_text:
                     blok += f"\n\n[OCR OBRÁZOK {idx}]\n{ocr_text}"
@@ -109,6 +138,7 @@ def pdfs_to_text(pdf_subory, ocr=None, progress_callback=None, settings=None):
         if settings is None:
             raise TypeError("pdfs_to_text needs `ocr` or `settings` (QGEN_OCR_ENABLED).")
         ocr = settings.ocr_enabled
+    ocr_languages = settings.ocr_language_list if settings is not None else None
     if ocr:
         ensure_ocr_available()
 
@@ -141,6 +171,7 @@ def pdfs_to_text(pdf_subory, ocr=None, progress_callback=None, settings=None):
                 source_name=source_name,
                 ocr=ocr,
                 on_page=page_done,
+                ocr_languages=ocr_languages,
             )
         )
     return segmenty

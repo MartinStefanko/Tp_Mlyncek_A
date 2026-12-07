@@ -235,8 +235,60 @@ class OpenAICompatLLM:
         )
 
 
+def split_text(text: str, max_chars: int) -> list[str]:
+    """Pieces of at most `max_chars` characters, cut at whitespace where possible. Nothing is
+    dropped except the whitespace at a cut."""
+    pieces: list[str] = []
+    rest = text
+    while len(rest) > max_chars:
+        cut = max(rest.rfind(" ", max_chars // 2, max_chars + 1), rest.rfind("\n", max_chars // 2, max_chars + 1))
+        if cut <= 0:
+            cut = max_chars
+        pieces.append(rest[:cut])
+        rest = rest[cut:].lstrip()
+    if rest or not pieces:
+        pieces.append(rest)
+    return pieces
+
+
+def combine_vectors(pieces: list[str], vectors: list[list[float]]) -> list[float]:
+    """One vector for a split text: mean of the unit piece vectors weighted by piece length,
+    scaled to unit length. A single piece is returned unchanged."""
+    if len(vectors) == 1:
+        return vectors[0]
+    size = len(vectors[0])
+    total = [0.0] * size
+    for piece, vector in zip(pieces, vectors):
+        norm = sum(v * v for v in vector) ** 0.5 or 1.0
+        weight = max(len(piece), 1) / norm
+        for i, v in enumerate(vector):
+            total[i] += weight * v
+    norm = sum(v * v for v in total) ** 0.5 or 1.0
+    return [v / norm for v in total]
+
+
+def _context_too_long(error: Exception) -> bool:
+    """HTTP 400 of vLLM for an input longer than max_model_len of the embedding model."""
+    if not isinstance(error, openai.BadRequestError):
+        return False
+    message = str(error).lower()
+    return "context length" in message or "input tokens" in message or "max_model_len" in message
+
+
+class _InputTooLong(Exception):
+    pass
+
+
 class OpenAICompatEmbedder:
-    """EmbeddingClient over /v1/embeddings. One HTTP call per `embed`."""
+    """EmbeddingClient over /v1/embeddings. One HTTP call per `embed`, unless a text is too long.
+
+    A model with a short context (Qwen3-Embedding on the ECEH server: 2048 tokens) rejects a
+    longer text with HTTP 400. Nothing is truncated instead:
+        max_chars   (QGEN_EMBED_MAX_CHARS) a longer text is split into pieces before the call;
+        HTTP 400 "context length" a call is split in halves (texts, then the text itself) and sent
+                    again, so the whole text is always embedded.
+    The vector of a split text = combine_vectors of its pieces. Short texts are unchanged.
+    """
 
     def __init__(
         self,
@@ -244,14 +296,49 @@ class OpenAICompatEmbedder:
         api_key: str = "",
         timeout_s: Optional[float] = None,
         client: Any = None,
+        max_chars: int = 0,
     ):
         self._client = client if client is not None else build_client(base_url, api_key, timeout_s)
+        self._max_chars = max_chars
 
     def embed(self, texts: list[str], *, model: str) -> list[list[float]]:
         if not texts:
             return []
+        split = [split_text(t, self._max_chars) if self._max_chars else [t] for t in texts]
+        flat = [piece for pieces in split for piece in pieces]
+        flat_vectors = self._embed_pieces(flat, model)
+        vectors, start = [], 0
+        for pieces in split:
+            vectors.append(combine_vectors(pieces, flat_vectors[start:start + len(pieces)]))
+            start += len(pieces)
+        return vectors
+
+    def _embed_pieces(self, texts: list[str], model: str) -> list[list[float]]:
+        try:
+            return self._request(texts, model)
+        except _InputTooLong:
+            if len(texts) > 1:
+                middle = len(texts) // 2
+                return self._embed_pieces(texts[:middle], model) + self._embed_pieces(texts[middle:], model)
+            text = texts[0]
+            if len(text) < 2:
+                raise ProviderError(f"{PROVIDER} embedding input too long even when split.", retryable=False)
+            halves = split_text(text, max(len(text) // 2 + 1, 1))
+            if len(halves) < 2:  # no whitespace to cut at
+                halves = [text[: len(text) // 2], text[len(text) // 2:]]
+            return [combine_vectors(halves, self._embed_pieces(halves, model))]
+
+    def _request(self, texts: list[str], model: str) -> list[list[float]]:
         # encoding_format="float": some local servers do not support the SDK's base64 default.
-        response = _call(self._client.embeddings.create, model=model, input=list(texts), encoding_format="float")
+        try:
+            response = self._client.embeddings.create(model=model, input=list(texts), encoding_format="float")
+        except Exception as error:
+            if _context_too_long(error):
+                raise _InputTooLong() from error
+            translated = translate_error(error)
+            if translated is error:
+                raise
+            raise translated from error
         data = list(getattr(response, "data", None) or [])
         if len(data) != len(texts):
             raise ProviderError("Number of embeddings does not match the number of inputs.", retryable=False)

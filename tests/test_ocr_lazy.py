@@ -89,3 +89,68 @@ def test_no_ocr_does_not_create_reader(monkeypatch, fresh_reader):
     monkeypatch.setattr(text_extraction, "get_ocr_reader", fail)
     assert pdfs_to_text([str(EKO_PDF)], ocr=False)
     assert text_extraction._ocr_reader is None
+
+
+def _pdf_with_images(path, pages=3):
+    """PDF with one text line per page and the same PNG image on every page (one xref)."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40), False)
+    pix.clear_with(200)
+    xref = 0
+    for number in range(pages):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"Strana textu {number + 1}")
+        rect = pymupdf.Rect(72, 100, 172, 200)
+        xref = page.insert_image(rect, pixmap=pix) if not xref else page.insert_image(rect, xref=xref)
+    doc.save(str(path))
+    return str(path)
+
+
+def test_ocr_reads_a_repeated_image_once(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(text_extraction, "ensure_ocr_available", lambda: None)
+    monkeypatch.setattr(text_extraction, "ocr_image", lambda data, languages=None: calls.append(1) or "TEXT Z OBRAZKA")
+    segments = pdfs_to_text([_pdf_with_images(tmp_path / "a.pdf")], ocr=True)
+    assert len(calls) == 1
+    assert all("[OCR OBRÁZOK 1]\nTEXT Z OBRAZKA" in s["text"] for s in segments)
+
+
+def test_ocr_error_on_one_image_does_not_fail_the_document(monkeypatch, tmp_path):
+    def broken(data, languages=None):
+        raise ValueError("cannot read")
+
+    monkeypatch.setattr(text_extraction, "ensure_ocr_available", lambda: None)
+    monkeypatch.setattr(text_extraction, "ocr_image", broken)
+    segments = pdfs_to_text([_pdf_with_images(tmp_path / "a.pdf", pages=2)], ocr=True)
+    assert [s["page"] for s in segments] == [1, 2]
+    assert all("[OCR" not in s["text"] and "Strana textu" in s["text"] for s in segments)
+
+
+def test_ocr_image_undecodable_bytes_give_no_text(monkeypatch):
+    pytest.importorskip("cv2")
+    monkeypatch.setattr(text_extraction, "get_ocr_reader", lambda: pytest.fail("reader must not be used"))
+    assert text_extraction.ocr_image(b"not an image") == ""
+
+
+def test_ocr_languages_come_from_settings(monkeypatch, tmp_path):
+    """QGEN_OCR_LANGUAGES (e.g. sk,cs,en for Czech scans) reaches the OCR reader."""
+    seen = []
+    monkeypatch.setattr(text_extraction, "ensure_ocr_available", lambda: None)
+    monkeypatch.setattr(text_extraction, "ocr_image", lambda data, languages=None: seen.append(languages) or "T")
+    settings = Settings.model_construct(ocr_enabled=True, ocr_languages="sk, cs,en")
+    pdfs_to_text([_pdf_with_images(tmp_path / "a.pdf")], settings=settings)
+    assert seen and all(languages == ["sk", "cs", "en"] for languages in seen)
+
+
+def test_ocr_reader_per_language_list(monkeypatch):
+    created = []
+    monkeypatch.setattr(text_extraction, "_create_reader", lambda languages: created.append(tuple(languages)) or object())
+    monkeypatch.setattr(text_extraction, "_ocr_reader", None)
+    monkeypatch.setattr(text_extraction, "_ocr_readers", {})
+    default = get_ocr_reader()
+    assert get_ocr_reader(["sk", "en"]) is default
+    czech = get_ocr_reader(["sk", "cs", "en"])
+    assert get_ocr_reader(("sk", "cs", "en")) is czech and czech is not default
+    assert created == [("sk", "en"), ("sk", "cs", "en")]

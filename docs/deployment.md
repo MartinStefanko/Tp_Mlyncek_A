@@ -134,6 +134,7 @@ Stĺpec „Prod.“: **áno** = treba nastaviť pri nasadení.
 | `QGEN_EMBED_API_KEY` | = `QGEN_LLM_API_KEY` | | `openai_compatible`: kľúč embeddingov. |
 | `QGEN_EMBED_MODEL` | `gemini-embedding-001` | | Embedding model; prahy sú kalibrované preň. |
 | `QGEN_EMBED_MAX_BATCH` | `100` | | Textov na jedno volanie. |
+| `QGEN_EMBED_MAX_CHARS` | `0` | | Iba openai_compatible: dlhší text sa rozdelí na kúsky s najviac toľkými znakmi, každý sa embedduje a vektory sa spriemerujú (vážene dĺžkou); nič sa neoreže. 0 = bez delenia. Odpoveď HTTP 400 „maximum context length“ text tiež rozdelí a pošle znova. Qwen3-Embedding na serveri ECEH (2048 tokenov): 2500. |
 
 ### Replay (iba vývoj)
 
@@ -183,9 +184,10 @@ Tieto hodnoty netreba meniť. Zmena mení kvalitu výstupu a vyžaduje novú ref
 | Premenná | Predvolená hodnota | Význam |
 |---|---|---|
 | `QGEN_OCR_ENABLED` | `false` | Predvolené OCR obrázkov, ak ho úloha nezadá. |
+| `QGEN_OCR_LANGUAGES` | `sk,en` | Jazyky EasyOCR (napr. `sk,cs,en` pre české skeny). |
 | `QGEN_MAX_FILES` | `10` | Najviac súborov v úlohe. |
 | `QGEN_MAX_UPLOAD_MB` | `50` | Najväčšia veľkosť nahrávky (MB). |
-| `QGEN_MAX_PAGES` | `300` | Najviac strán spolu. |
+| `QGEN_MAX_PAGES` | `1000` | Najviac strán spolu. |
 | `QGEN_MAX_ACTIVE_JOBS` | `10` | Najviac úloh `queued` + `running`; ďalšia dostane 429. |
 | `QGEN_DATA_DIR` | `/data` | Úložisko úloh (volume). |
 | `QGEN_RESULT_TTL_DAYS` | `7` | Ako dlho ostane výsledok. |

@@ -115,6 +115,15 @@ class Settings(BaseSettings):
     )
     embed_model: str = "gemini-embedding-001"
     embed_max_batch: int = Field(default=100, ge=1, description="Texts per embedding call.")
+    embed_max_chars: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "openai_compatible only: a longer text is split into pieces of at most this many "
+            "characters, each piece is embedded and the vectors are averaged (weighted by length). "
+            "0 = no splitting."
+        ),
+    )
 
     # --- Pipeline thresholds -----------------------------------------------------------
     cluster_sim_threshold: float = Field(default=0.82, ge=0, le=1, description="LO clustering (cosine).")
@@ -182,12 +191,27 @@ class Settings(BaseSettings):
 
     # --- Option defaults ------------------------------------------------------------------
     ocr_enabled: bool = False
+    ocr_languages: str = Field(
+        default="sk,en",
+        description="EasyOCR languages, comma-separated (e.g. sk,cs,en for Czech scans); one script group.",
+    )
+
+    @field_validator("ocr_languages")
+    @classmethod
+    def _ocr_languages(cls, value: str) -> str:
+        if not [code for code in value.split(",") if code.strip()]:
+            raise ValueError("QGEN_OCR_LANGUAGES needs at least one language code")
+        return value
+
+    @property
+    def ocr_language_list(self) -> list[str]:
+        return [code.strip() for code in self.ocr_languages.split(",") if code.strip()]
 
     # --- Access and input limits --------------------------------------------------------
     api_keys: SecretStr = Field(default=SecretStr(""), description="Comma-separated keys; empty = no check.")
     max_files: int = Field(default=10, ge=1)
     max_upload_mb: float = Field(default=50, gt=0)
-    max_pages: int = Field(default=300, ge=1)
+    max_pages: int = Field(default=1000, ge=1)
     max_active_jobs: int = Field(default=10, ge=1)
 
     # --- Retention ---------------------------------------------------------------------

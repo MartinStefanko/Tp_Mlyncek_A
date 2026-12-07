@@ -298,13 +298,14 @@ def get_embedder(settings: Settings) -> EmbeddingClient:
     if provider == "openai_compatible":
         # QGEN_EMBED_API_KEY, else QGEN_LLM_API_KEY (backward compatible).
         base_url, key = settings.embed_base_url, settings.effective_embed_api_key
+        max_chars = settings.embed_max_chars
 
         def build():
             from qgen.llm.adapters.openai_compatible import OpenAICompatEmbedder
 
-            return OpenAICompatEmbedder(base_url=base_url, api_key=key, timeout_s=timeout)
+            return OpenAICompatEmbedder(base_url=base_url, api_key=key, timeout_s=timeout, max_chars=max_chars)
 
-        return _cached(_embedder_cache, (provider, base_url, key, timeout), build)
+        return _cached(_embedder_cache, (provider, base_url, key, timeout, max_chars), build)
 
     if provider == REPLAY:
         return _replay_client(settings)

@@ -162,6 +162,90 @@ def test_openai_embed_request_and_order():
     assert embedder.embed([], model="emb") == [] and len(server.requests) == 1
 
 
+class LimitedEmbedServer:
+    """Embedding server like vLLM with a short max_model_len: an input longer than `limit`
+    characters -> HTTP 400 "maximum context length"; else vector [len(text), 1.0]."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.inputs = []
+
+    def __call__(self, request):
+        texts = json.loads(request.content)["input"]
+        self.inputs.append(texts)
+        if any(len(t) > self.limit for t in texts):
+            return httpx2.Response(400, json={"error": {
+                "message": "This model's maximum context length is 2048 tokens. However, your prompt contains at least 2049 input tokens",
+                "type": "BadRequestError", "code": 400}})
+        return httpx2.Response(200, json={"object": "list", "model": "emb", "data": [
+            {"object": "embedding", "index": i, "embedding": [float(len(t)), 1.0]} for i, t in enumerate(texts)]})
+
+    def http_client(self):
+        return httpx2.Client(transport=httpx2.MockTransport(self))
+
+
+def _unit(vector):
+    norm = sum(v * v for v in vector) ** 0.5
+    return [v / norm for v in vector]
+
+
+def test_split_text_keeps_every_word_and_respects_the_limit():
+    text = " ".join(f"slovo{i}" for i in range(400))
+    pieces = openai_adapter.split_text(text, 100)
+    assert all(len(piece) <= 100 for piece in pieces) and len(pieces) > 1
+    assert " ".join(pieces).split() == text.split()
+    assert openai_adapter.split_text("kratky", 100) == ["kratky"]
+    assert openai_adapter.split_text("x" * 250, 100) == ["x" * 100, "x" * 100, "x" * 50]
+
+
+def test_combine_vectors_is_length_weighted_unit_mean():
+    assert openai_adapter.combine_vectors(["abc"], [[3.0, 4.0]]) == [3.0, 4.0]  # one piece unchanged
+    combined = openai_adapter.combine_vectors(["a" * 30, "b" * 10], [[1.0, 0.0], [0.0, 2.0]])
+    assert combined == pytest.approx(_unit([30.0, 10.0]))
+
+
+def test_openai_embed_splits_long_text_before_the_call():
+    server = LimitedEmbedServer(limit=60)
+    embedder = OpenAICompatEmbedder(client=_openai_sdk(server), max_chars=50)
+    long_text = " ".join(["word"] * 40)  # 199 characters
+    vectors = embedder.embed(["short", long_text], model="emb")
+    assert len(server.inputs) == 1  # one call, no HTTP 400
+    sent = server.inputs[0]
+    assert sent[0] == "short" and all(len(t) <= 50 for t in sent)
+    assert " ".join(sent[1:]).split() == long_text.split()  # whole text embedded, nothing cut
+    assert vectors[0] == [5.0, 1.0]  # short text unchanged
+    assert vectors[1] == pytest.approx(openai_adapter.combine_vectors(sent[1:], [[float(len(t)), 1.0] for t in sent[1:]]))
+
+
+def test_openai_embed_context_error_splits_and_embeds_everything():
+    server = LimitedEmbedServer(limit=40)
+    embedder = OpenAICompatEmbedder(client=_openai_sdk(server))  # no max_chars: only the 400 fallback
+    long_text = " ".join(["word"] * 40)
+    vectors = embedder.embed(["a", "bb", long_text], model="emb")
+    assert len(vectors) == 3
+    assert vectors[0] == [1.0, 1.0] and vectors[1] == [2.0, 1.0]
+    accepted = [texts for texts in server.inputs if all(len(t) <= 40 for t in texts)]
+    long_pieces = [t for texts in accepted for t in texts if t not in ("a", "bb")]
+    assert " ".join(long_pieces).split() == long_text.split()
+
+
+def test_openai_embed_other_bad_request_is_not_split():
+    server = MockServer(httpx2.Response(400, json={"error": {"message": "unknown model", "code": 400}}))
+    with pytest.raises(ProviderError) as info:
+        OpenAICompatEmbedder(client=_openai_sdk(server), max_chars=50).embed(["a"], model="e")
+    assert not info.value.retryable and len(server.requests) == 1
+
+
+def test_factory_passes_embed_max_chars():
+    settings = Settings(
+        _env_file=None, embed_provider="openai_compatible", embed_base_url="http://emb:9000/v1",
+        embed_model="Qwen/Qwen3-Embedding-0.6B", embed_max_chars=2500,
+    )
+    factory.clear_cache()
+    assert factory.get_embedder(settings)._max_chars == 2500
+    factory.clear_cache()
+
+
 def test_openai_embed_wrong_count_is_an_error():
     with pytest.raises(ProviderError) as info:
         OpenAICompatEmbedder(client=_openai_sdk(MockServer(EMBED_OK))).embed(["only one"], model="emb")

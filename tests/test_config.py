@@ -70,7 +70,7 @@ def test_defaults(clean_env):
     assert not hasattr(s, "default_lesson_minutes")  # removed in step 16
     assert s.split_title_batch_size == 10
     assert s.api_key_list == []
-    assert (s.max_files, s.max_upload_mb, s.max_pages, s.max_active_jobs) == (10, 50, 300, 10)
+    assert (s.max_files, s.max_upload_mb, s.max_pages, s.max_active_jobs) == (10, 50, 1000, 10)
     assert (s.result_ttl_days, s.failed_input_ttl_hours) == (7, 24)
     assert s.webhook_secret.get_secret_value() == ""
     assert s.allowed_webhook_hosts == set()
