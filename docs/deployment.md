@@ -175,6 +175,7 @@ Tieto hodnoty netreba meniť. Zmena mení kvalitu výstupu a vyžaduje novú ref
 | `QGEN_QUESTION_EVAL_ATTEMPTS` | `2` | Pokusy hodnotenia otázok. |
 | `QGEN_CHECK_BATCH_ATTEMPTS` | `2` | Pokusy kontrol vernosti a zodpovedateľnosti. |
 | `QGEN_CONTEXT_MAX_CHARS` | `8000` | Zdrojový text pre jeden celok alebo otázku. |
+| `QGEN_PREREQ_MAX_CHARS` | `0` | Prerekvizity: skupina celkov dlhšia ako tento počet znakov ide po oknách s prekryvom 20 celkov; 0 = celá skupina v jednom volaní (lokálny model s malým kontextom: 60000). |
 | `QGEN_LANGUAGE_SAMPLE_MAX_CHARS` | `12000` | Text na zistenie jazyka. |
 | `QGEN_TOPIC_SOURCE_MAX_CHARS` | `20000` | Text na zistenie tém. |
 | `QGEN_SPLIT_TITLE_BATCH_SIZE` | `10` | Hodín na jedno volanie názvov hodín. |

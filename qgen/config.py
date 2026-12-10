@@ -146,6 +146,14 @@ class Settings(BaseSettings):
     question_eval_attempts: int = Field(default=2, ge=1)
     check_batch_attempts: int = Field(default=2, ge=1, description="Faithfulness / answerability batch attempts.")
     context_max_chars: int = Field(default=8000, ge=1, description="Source text for one LO or question.")
+    prereq_max_chars: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Prerequisites: a group of sections longer than this (characters of the list) is sent in "
+            "windows with PREREQ_WINDOW_OVERLAP sections of overlap; 0 = whole group in one call."
+        ),
+    )
     language_sample_max_chars: int = Field(default=12000, ge=1, description="Text for language detection.")
     topic_source_max_chars: int = Field(default=20000, ge=1, description="Text for topic extraction.")
     split_title_batch_size: int = Field(

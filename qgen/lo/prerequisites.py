@@ -2,6 +2,10 @@ from qgen.context_builder import parse_source_refs
 from qgen.config import Settings, setting_or_default
 from qgen.llm.retry import generate_json
 
+# Sections of the previous window repeated at the start of the next one, so a section at the
+# border can still get its prerequisite from just before it (QGEN_PREREQ_MAX_CHARS).
+PREREQ_WINDOW_OVERLAP = 20
+
 
 def infer_prerequisites(lo_list, model=None, llm=None, verbose=True, document_language="sk", *, settings: Settings):
     model = setting_or_default(model, "llm_model_lo", settings)
@@ -21,17 +25,19 @@ def infer_prerequisites(lo_list, model=None, llm=None, verbose=True, document_la
             for obj in group:
                 mapping[obj.get("id")] = []
             continue
-        group_mapping = infer_prerequisites_for_group(
-            group,
-            signature=signature,
-            model=model,
-            llm=llm,
-            verbose=verbose,
-            document_language=document_language,
-            settings=settings,
-        )
-        for obj in group:
-            mapping[obj.get("id")] = group_mapping.get(obj.get("id"), [])
+        for context_start, start, end in prerequisite_windows(group, settings.prereq_max_chars):
+            window = group[context_start:end]
+            group_mapping = infer_prerequisites_for_group(
+                window,
+                signature=signature,
+                model=model,
+                llm=llm,
+                verbose=verbose,
+                document_language=document_language,
+                settings=settings,
+            )
+            for obj in group[start:end]:
+                mapping[obj.get("id")] = group_mapping.get(obj.get("id"), [])
 
     for obj in lo_list:
         pid = obj.get("id")
@@ -47,23 +53,46 @@ def infer_prerequisites(lo_list, model=None, llm=None, verbose=True, document_la
     return lo_list
 
 
+def prerequisite_windows(group, max_chars, overlap=PREREQ_WINDOW_OVERLAP):
+    """[(context_start, start, end)]: one call per window group[context_start:end]; its answer
+    is used for group[start:end]. Sections group[context_start:start] are the overlap with the
+    previous window (only possible prerequisites). max_chars 0 or a group that fits = one call."""
+    sizes = [len(_summary_line(obj, ())) for obj in group]
+    if max_chars <= 0 or sum(sizes) <= max_chars:
+        return [(0, 0, len(group))]
+    windows = []
+    start = 0
+    while start < len(group):
+        context_start = max(0, start - overlap) if windows else start
+        size = sum(sizes[context_start:start])
+        end = start
+        while end < len(group) and (end == start or size + sizes[end] <= max_chars):
+            size += sizes[end]
+            end += 1
+        windows.append((context_start, start, end))
+        start = end
+    return windows
+
+
+def _summary_line(obj, signature):
+    acts = obj.get("odporúčané_aktivity", [])
+    if not isinstance(acts, (list, tuple)):
+        acts = [acts]
+    zadania = obj.get("odporúčané_zadania", [])
+    if not isinstance(zadania, (list, tuple)):
+        zadania = [zadania]
+    return (
+        f"id: {obj.get('id')}, vzdelávací_objekt: {obj.get('vzdelávací_objekt')}, "
+        f"bloom_level: {obj.get('bloom_level')}, citovane_dokumenty: {list(signature)}, "
+        f"odporucane_aktivity: {acts}, odporucane_zadania: {zadania}"
+    )
+
+
 def infer_prerequisites_for_group(
     group, signature, model=None, llm=None, verbose=True, document_language="sk", *, settings: Settings
 ):
     model = setting_or_default(model, "llm_model_lo", settings)
-    summary_lines = []
-    for obj in group:
-        acts = obj.get("odporúčané_aktivity", [])
-        if not isinstance(acts, (list, tuple)):
-            acts = [acts]
-        zadania = obj.get("odporúčané_zadania", [])
-        if not isinstance(zadania, (list, tuple)):
-            zadania = [zadania]
-        summary_lines.append(
-            f"id: {obj.get('id')}, vzdelávací_objekt: {obj.get('vzdelávací_objekt')}, "
-            f"bloom_level: {obj.get('bloom_level')}, citovane_dokumenty: {list(signature)}, "
-            f"odporucane_aktivity: {acts}, odporucane_zadania: {zadania}"
-        )
+    summary_lines = [_summary_line(obj, signature) for obj in group]
     summary_text = "\n".join(summary_lines)
 
     if document_language == "en":
